@@ -3,6 +3,7 @@ import { ThemedText } from "@/components/ui/themed-text";
 import { ThemedView } from "@/components/ui/themed-view";
 import { useSettings } from "@/context/settings-context";
 import { useTargetContext } from "@/context/target-context";
+import { useAlignmentContext } from "@/context/alignment-context";
 import { useThemeColor } from "@/hooks/use-theme-color";
 import { raDecToAltAz, rad2deg } from "@/lib/astro";
 import { altitudeFromAccel, azimuthFromAccelMag, getPitchRollFromAccel, type Vec3 } from "@/lib/orientation";
@@ -59,8 +60,19 @@ export default function ObserveScreen() {
   // deltas and offsets (sync)
   const [deltaAlt, setDeltaAlt] = useState(0);
   const [deltaAz, setDeltaAz] = useState(0);
-  const [azOffset, setAzOffset] = useState(0);
-  const [altOffset, setAltOffset] = useState(0);
+
+  // Local SYNC offsets (in addition to alignment context offsets)
+  const [localAzOffset, setLocalAzOffset] = useState(0);
+  const [localAltOffset, setLocalAltOffset] = useState(0);
+
+  // Get alignment offsets from context (multi-star alignment)
+  const { getOffsets, getAlignmentQuality } = useAlignmentContext();
+  const alignmentOffsets = getOffsets();
+  const alignmentQuality = getAlignmentQuality();
+
+  // Combined offsets: alignment context + local sync
+  const azOffset = alignmentOffsets.azOffset + localAzOffset;
+  const altOffset = alignmentOffsets.altOffset + localAltOffset;
 
   // subs refs
   const accelSub = useRef<ListenerSub>(null);
@@ -253,12 +265,16 @@ export default function ObserveScreen() {
           text: "SYNC Now",
           style: "default",
           onPress: () => {
-            // compute offsets such that measured + offset = target
+            // compute local offsets such that measured + offset = target
+            // This adjusts on top of any existing alignment offsets
             const newAzOffset = (targetAz - headingDeg + 540) % 360 - 180; // normalized
             const newAltOffset = targetAlt - altitudeDeg; // match currentAlt computation
-            setAzOffset(newAzOffset);
-            setAltOffset(newAltOffset);
-            Alert.alert("SYNC Complete", `Calibration stored!\nAzimuth: ${newAzOffset.toFixed(2)}°\nAltitude: ${newAltOffset.toFixed(2)}°`);
+            setLocalAzOffset(newAzOffset);
+            setLocalAltOffset(newAltOffset);
+
+            const combinedAz = alignmentOffsets.azOffset + newAzOffset;
+            const combinedAlt = alignmentOffsets.altOffset + newAltOffset;
+            Alert.alert("SYNC Complete", `Calibration stored!\nAzimuth: ${combinedAz.toFixed(2)}°\nAltitude: ${combinedAlt.toFixed(2)}°`);
           }
         }
       ]
@@ -272,16 +288,16 @@ export default function ObserveScreen() {
 
     Alert.alert(
       "Reset Calibration",
-      "This will clear all calibration corrections and reset pointing accuracy to default.",
+      "This will clear local calibration corrections. Multi-star alignment will remain active.",
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Reset",
           style: "destructive",
           onPress: () => {
-            setAzOffset(0);
-            setAltOffset(0);
-            Alert.alert("Calibration Reset", "All calibration corrections have been cleared.");
+            setLocalAzOffset(0);
+            setLocalAltOffset(0);
+            Alert.alert("Calibration Reset", "Local calibration corrections have been cleared.");
           }
         }
       ]
@@ -415,6 +431,49 @@ export default function ObserveScreen() {
             </View>
           )}
         </ThemedView>
+
+        {/* Alignment Status - Show when multi-star alignment is active */}
+        {alignmentQuality.quality !== 'none' && (
+          <ThemedView style={{
+            borderWidth: 1,
+            borderRadius: 12,
+            padding: 16,
+            marginBottom: 16,
+            borderColor: borderColor,
+            backgroundColor: cardBgColor,
+            shadowColor: '#000',
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 0.1,
+            shadowRadius: 4,
+            elevation: 3
+          }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12, justifyContent: 'center' }}>
+              <MaterialIcons name="stars" size={24} color={successColor} style={{ marginRight: 8 }} />
+              <ThemedText type="subtitle">
+                Multi-Star Alignment Active
+              </ThemedText>
+            </View>
+
+            <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginBottom: 8 }}>
+              <View style={{ alignItems: 'center' }}>
+                <ThemedText style={{ fontSize: 14, opacity: 0.7 }}>Quality</ThemedText>
+                <ThemedText style={{ fontSize: 16, fontWeight: '600', color: successColor }}>
+                  {alignmentQuality.quality}
+                </ThemedText>
+              </View>
+              <View style={{ alignItems: 'center' }}>
+                <ThemedText style={{ fontSize: 14, opacity: 0.7 }}>RMS Error</ThemedText>
+                <ThemedText style={{ fontSize: 16, fontWeight: '600' }}>
+                  {alignmentQuality.rmsError.toFixed(2)}°
+                </ThemedText>
+              </View>
+            </View>
+
+            <ThemedText style={{ fontSize: 12, opacity: 0.7, textAlign: 'center' }}>
+              Using alignment offsets: Az {alignmentOffsets.azOffset.toFixed(1)}°, Alt {alignmentOffsets.altOffset.toFixed(1)}°
+            </ThemedText>
+          </ThemedView>
+        )}
 
         {/* Target Selection - Show when no target selected */}
         {target === null && !useManual && (

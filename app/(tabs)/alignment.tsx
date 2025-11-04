@@ -4,9 +4,10 @@ import { ThemedView } from '@/components/ui/themed-view';
 import { ALIGNMENT_STARS } from '@/constants/catalog';
 import { useAlignmentContext } from '@/context/alignment-context';
 import { useTargetContext } from '@/context/target-context';
+import { useSettings } from '@/context/settings-context';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { raDecToAltAz, rad2deg } from '@/lib/astro';
-import { getPitchRollFromAccel, tiltCompensatedHeading, type Vec3 } from '@/lib/orientation';
+import { getPitchRollFromAccel, azimuthFromAccelMag, altitudeFromAccel, type Vec3 } from '@/lib/orientation';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import * as Location from 'expo-location';
 import { Accelerometer, Magnetometer } from 'expo-sensors';
@@ -33,10 +34,14 @@ export default function AlignmentScreen() {
   const [pitchDeg, setPitchDeg] = useState(0);
   const [rollDeg, setRollDeg] = useState(0);
   const [headingDeg, setHeadingDeg] = useState(0);
+  const [altitudeDeg, setAltitudeDeg] = useState(0);
 
   // alignment state
-  const { alignmentPoints, addAlignmentPoint, clearAlignment, getOffsets, getAlignmentQuality } = useAlignmentContext();
+  const { alignmentPoints, addAlignmentPoint, clearAlignment, removeAlignmentPoint, getOffsets, getAlignmentQuality, getPointsWithErrors } = useAlignmentContext();
   const { selectedTarget, setSelectedTarget } = useTargetContext();
+
+  // settings
+  const { settings } = useSettings();
 
   // subs refs
   const accelSub = useRef<ListenerSub>(null);
@@ -71,15 +76,20 @@ export default function AlignmentScreen() {
 
   // compute pitch/roll & heading whenever accel or mag updates
   useEffect(() => {
-    const { pitch, roll } = getPitchRollFromAccel(accel);
+    const { pitch, roll } = getPitchRollFromAccel(accel, settings);
     const pitchD = rad2deg(pitch);
     const rollD = rad2deg(roll);
     setPitchDeg(pitchD);
     setRollDeg(rollD);
 
-    const h = tiltCompensatedHeading(mag, pitch, roll);
+    // Use same method as observe screen for consistency
+    const h = azimuthFromAccelMag(accel, mag, settings, { forwardAxis: 'y', forwardSign: 1 });
     setHeadingDeg(h);
-  }, [accel, mag]);
+
+    // Calculate altitude properly using altitudeFromAccel
+    const alt = altitudeFromAccel(accel, { forwardAxis: 'y', forwardSign: 1, flip: settings.flipAltitude });
+    setAltitudeDeg(alt);
+  }, [accel, mag, settings]);
 
   const handleSync = () => {
     if (!selectedTarget || !location) {
@@ -98,9 +108,9 @@ export default function AlignmentScreen() {
     );
 
     // Device orientation (assuming device is pointed at the star)
-    // For simplicity, use current heading as Az, pitch as Alt (this might need adjustment)
+    // Use same method as observe screen for consistency
     const deviceAz = headingDeg;
-    const deviceAlt = pitchDeg;
+    const deviceAlt = altitudeDeg;
 
     const alignmentPoint = {
       star: selectedTarget,
@@ -115,7 +125,8 @@ export default function AlignmentScreen() {
   };
 
   const offsets = getOffsets();
-  const quality = getAlignmentQuality();
+  const { quality, rmsError } = getAlignmentQuality();
+  const pointsWithErrors = getPointsWithErrors();
 
   return (
     <ThemedView style={{ flex: 1 }}>
@@ -144,6 +155,9 @@ export default function AlignmentScreen() {
           <ThemedText>Alt offset: {offsets.altOffset.toFixed(2)}°</ThemedText>
           <ThemedText>Alignment quality: {quality}</ThemedText>
           <ThemedText>Reference points: {alignmentPoints.length}</ThemedText>
+          {alignmentPoints.length > 0 && (
+            <ThemedText>RMS error: {rmsError.toFixed(2)}°</ThemedText>
+          )}
           {alignmentPoints.length > 0 && (
             <ThemedButton
               title="Clear Alignment"
@@ -218,7 +232,7 @@ export default function AlignmentScreen() {
             </ThemedText>
           )}
           <ThemedText style={{ marginBottom: 8 }}>
-            Current orientation: Az {headingDeg.toFixed(1)}°, Alt {pitchDeg.toFixed(1)}°
+            Current orientation: Az {headingDeg.toFixed(1)}°, Alt {altitudeDeg.toFixed(1)}°
           </ThemedText>
           <ThemedButton
             title="SYNC Now"
@@ -253,10 +267,49 @@ export default function AlignmentScreen() {
           <ThemedText style={{ marginBottom: 8 }}>
             Current points: {alignmentPoints.length}
           </ThemedText>
-          {alignmentPoints.map((point, index) => (
-            <ThemedText key={index} style={{ fontSize: 12, opacity: 0.7 }}>
-              {point.star.name}: Az diff {(point.deviceAz - point.calculatedAz).toFixed(1)}°, Alt diff {(point.deviceAlt - point.calculatedAlt).toFixed(1)}°
-            </ThemedText>
+          {pointsWithErrors.map((point, index) => (
+            <View key={index} style={{
+              marginBottom: 8,
+              padding: 8,
+              borderRadius: 8,
+              backgroundColor: point.isOutlier ? 'rgba(255, 0, 0, 0.1)' : 'rgba(0, 255, 0, 0.05)',
+              borderWidth: 1,
+              borderColor: point.isOutlier ? 'rgba(255, 0, 0, 0.3)' : 'rgba(0, 255, 0, 0.2)'
+            }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View style={{ flex: 1 }}>
+                  <ThemedText style={{ fontSize: 13, fontWeight: '600' }}>
+                    {point.star.name} {point.isOutlier && '⚠️'}
+                  </ThemedText>
+                  <ThemedText style={{ fontSize: 11, opacity: 0.7 }}>
+                    Residual: Az {point.azResidual.toFixed(2)}°, Alt {point.altResidual.toFixed(2)}°
+                  </ThemedText>
+                  <ThemedText style={{ fontSize: 11, opacity: 0.7 }}>
+                    Total error: {point.totalError.toFixed(2)}°
+                  </ThemedText>
+                  {point.isOutlier && (
+                    <ThemedText style={{ fontSize: 10, color: 'red', fontStyle: 'italic' }}>
+                      Warning: High error - consider removing this point
+                    </ThemedText>
+                  )}
+                </View>
+                <ThemedButton
+                  title="Remove"
+                  onPress={() => {
+                    Alert.alert(
+                      'Remove Point',
+                      `Remove alignment point for ${point.star.name}?`,
+                      [
+                        { text: 'Cancel', style: 'cancel' },
+                        { text: 'Remove', style: 'destructive', onPress: () => removeAlignmentPoint(index) }
+                      ]
+                    );
+                  }}
+                  variant="outline"
+                  style={{ paddingVertical: 4, paddingHorizontal: 8, minHeight: 32 }}
+                />
+              </View>
+            </View>
           ))}
         </ThemedView>
       </ScrollView>
